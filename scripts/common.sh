@@ -1,30 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly UPSTREAM_COMMIT=d3017aff4989a6b63cef6d680993b08b42261675
-readonly ZIP_SHA256=972d2e5698f9685c6105d9be3c47774f396e2ea60f18feb41a6ecb8f14ed572f
-readonly IMAGE_SHA256=ee798cae4fcc4b8e37a253c0d4a4402ff7581fc651bef0ffad8508fba37ca3b6
-readonly IMAGE_BYTES=125829120
-readonly ZIP_URL="https://raw.githubusercontent.com/wltechblog/thingino-installers/${UPSTREAM_COMMIT}/wyze-cam-3/wyze-cam-3-sd.zip"
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly PROJECT_DIR
-readonly ZIP="$PROJECT_DIR/downloads/wyze-cam-3-sd.zip"
-readonly IMAGE="$PROJECT_DIR/downloads/sd.img"
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
+load_model() {
+  local requested_model=$1 model hardware commit zip_path zip_hash member bytes image_hash
+  {
+    read -r # Skip the header.
+    while IFS=$'\t' read -r model hardware commit zip_path zip_hash member bytes image_hash; do
+      [[ "$model" == "$requested_model" ]] || continue
+      readonly MODEL="$model" MODEL_HARDWARE="$hardware"
+      readonly ZIP_SHA256="$zip_hash" IMAGE_SHA256="$image_hash"
+      readonly IMAGE_MEMBER="$member" IMAGE_BYTES="$bytes"
+      readonly CACHE_DIR="$PROJECT_DIR/downloads/$model/$commit"
+      readonly ZIP_URL="https://raw.githubusercontent.com/wltechblog/thingino-installers/$commit/$zip_path"
+      readonly ZIP="$CACHE_DIR/${zip_path##*/}" IMAGE="$CACHE_DIR/${member##*/}"
+      return
+    done
+  } < "$PROJECT_DIR/models.tsv"
+  die "Unknown camera model '$requested_model'. Run just models."
+}
+
+matches_hash() {
+  local checksum
+  checksum=$(sha256sum < "$2") || return
+  [[ "${checksum%% *}" == "$1" ]]
+}
+
+check_zip() {
+  local archive=$1
+  matches_hash "$ZIP_SHA256" "$archive" || die 'ZIP hash mismatch.'
+  unzip -tq "$archive" >/dev/null || die 'ZIP integrity check failed.'
+  [[ "$(unzip -Z1 "$archive")" == "$IMAGE_MEMBER" ]] || die 'Unexpected ZIP contents.'
+}
+
+check_image_file() {
+  local image=$1
+  [[ "$(stat -c %s "$image")" == "$IMAGE_BYTES" ]] || die 'Image size mismatch.'
+  matches_hash "$IMAGE_SHA256" "$image" || die 'Image hash mismatch.'
+}
+
 check_image() {
-  [[ -f "$ZIP" && -f "$IMAGE" ]] || die 'Run just fetch first.'
-  printf '%s  %s\n' "$ZIP_SHA256" "$ZIP" | sha256sum --check --status || die 'ZIP hash mismatch.'
-  unzip -tq "$ZIP" >/dev/null || die 'ZIP integrity check failed.'
-  [[ "$(unzip -Z1 "$ZIP")" == 'sd.img' ]] || die 'Unexpected ZIP contents.'
-  [[ "$(stat -c %s "$IMAGE")" == "$IMAGE_BYTES" ]] || die 'Image size mismatch.'
-  printf '%s  %s\n' "$IMAGE_SHA256" "$IMAGE" | sha256sum --check --status || die 'Image hash mismatch.'
+  [[ -f "$ZIP" && -f "$IMAGE" ]] || die "Run just fetch $MODEL first."
+  check_zip "$ZIP"
+  check_image_file "$IMAGE"
 }
 
 # Resolve the caller's path each time; do not retain a /dev/sdX name across operations.
 check_disk() {
-  local requested=$1 resolved type rm transport size name rootsource rootdisk
+  local requested=$1 resolved type rm transport size name rootsource rootdisk mountpoints
   [[ "$requested" == /dev/* ]] || die 'Pass an explicit whole-disk path under /dev.'
   resolved=$(readlink -f -- "$requested")
   [[ -b "$resolved" ]] || die "Not a block device: $requested"
@@ -40,20 +67,28 @@ check_disk() {
   rootsource=$(findmnt -nro SOURCE /)
   rootdisk=$(lsblk -no PKNAME "${rootsource%%\[*}" 2>/dev/null || true)
   [[ -z "$rootdisk" || "$name" != "$rootdisk" ]] || die 'Refusing the system disk.'
-  if lsblk -nro MOUNTPOINTS -- "$resolved" | grep -Eq '^(/|/boot|/home)(/|$)'; then
+  mountpoints=$(lsblk -nro MOUNTPOINTS -- "$resolved") || die 'Cannot inspect disk mounts.'
+  if grep -Eq '^(/|/boot|/home)(/|$)' <<< "$mountpoints"; then
     die 'Refusing a disk containing a system mount.'
   fi
   printf '%s\n' "$resolved"
 }
 
 disk_identity() {
-  local disk=$1
-  printf '%s|%s|%s|%s|%s\n' \
-    "$(lsblk -dnro MAJ:MIN -- "$disk")" \
-    "$(lsblk -dnbo SIZE -- "$disk")" \
-    "$(lsblk -dnro MODEL -- "$disk" | xargs)" \
-    "$(lsblk -dnro SERIAL -- "$disk" | xargs)" \
-    "$(readlink -f "/sys/class/block/$(basename "$disk")/device")"
+  local disk=$1 attributes device diskseq= sysfs="/sys/class/block/${1##*/}"
+  attributes=$(lsblk -dnbr -o MAJ:MIN,SIZE,MODEL,SERIAL -- "$disk") || return
+  device=$(readlink -e -- "$sysfs/device") || return
+  if [[ -e "$sysfs/diskseq" ]]; then
+    read -r diskseq < "$sysfs/diskseq" || return
+  fi
+  printf '%s\n%s\n%s\n' "$attributes" "$device" "$diskseq"
+}
+
+check_same_disk() {
+  local requested=$1 disk=$2 expected_identity=$3 current current_identity
+  current=$(check_disk "$requested") || return
+  current_identity=$(disk_identity "$current") || die 'Cannot read disk identity.'
+  [[ "$current" == "$disk" && "$current_identity" == "$expected_identity" ]] || die 'Disk identity changed; start again.'
 }
 
 show_disk() {

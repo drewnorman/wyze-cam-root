@@ -1,72 +1,75 @@
-# Thingino Wyze Cam v3 installer card
+# Thingino installer cards for Wyze cameras
 
-This repository prepares a microSD installer for a **Wyze Cam v3 with WYZEC3-compatible hardware**. It does not install firmware into a camera. Identify each camera's actual hardware before inserting the card: a WYZEC3 label may identify a swappable base, while a v4 camera needs a different installation path. The [Thingino camera guide](https://github.com/themactep/thingino-firmware/wiki/Camera:-Wyze-v3) describes the square v3 face versus the circular v4 face; the SoC marking is definitive if the case is opened.
+Use this repository to prepare a microSD installer for a supported camera running factory Wyze firmware. Complete first-boot provisioning and subsequent firmware updates in Thingino’s web UI.
 
-## Pinned installer
-
-Source: [`wltechblog/thingino-installers` commit `d3017aff4989a6b63cef6d680993b08b42261675`](https://github.com/wltechblog/thingino-installers/tree/d3017aff4989a6b63cef6d680993b08b42261675/wyze-cam-3). The selected file is `wyze-cam-3-sd.zip`, the no-tools WYZEC3 SD installer. The installer is intended for a camera still running factory firmware, not a later Thingino upgrade. Upstream says each camera produces a unique factory backup and the card must be freshly imaged before another camera.
-
-| File | SHA-256 | Size |
+| Model ID | Camera | Installer image |
 | --- | --- | ---: |
-| `wyze-cam-3-sd.zip` | `972d2e5698f9685c6105d9be3c47774f396e2ea60f18feb41a6ecb8f14ed572f` | 24,752,204 bytes |
-| `sd.img` | `ee798cae4fcc4b8e37a253c0d4a4402ff7581fc651bef0ffad8508fba37ca3b6` | 125,829,120 bytes (120 MiB) |
+| `wyze-cam-v3` | Wyze Cam v3 with WYZEC3-compatible hardware | 120 MiB |
+| `wyze-cam-pan-v2` | Wyze Cam Pan v2, model WYZECP2, with T31X / GC2053 / ATBM6031 | 256 MiB |
 
-The ZIP must contain only `sd.img`. `just fetch` verifies the ZIP hash, ZIP CRC, member name, image size, and image hash. The image has an MBR with one FAT32 LBA partition starting at sector 2048.
+Confirm the model on each physical camera before flashing. The v3 has a square face and the v4 a circular one. A swappable base can carry a WYZEC3 label on different hardware. Use the Pan v2 profile for a unit identified as WYZECP2. [Thingino v3 guide](https://github.com/themactep/thingino-firmware/wiki/Camera:-Wyze-v3) · [Thingino Pan v2 hardware](https://thingino.com/cameras/66)
 
-## Environment and card preparation
+The [installer catalog](models.tsv) records the pins and SHA-256 hashes. Both ZIPs contain a single `sd.img` with an MBR and one FAT32 LBA partition. Add future models using this workflow by adding a catalog row and documenting hardware identification, initial setup, and recovery for the pin. Keep each pin tied to an immutable upstream commit.
 
-Run `direnv allow` in this directory, then `just devices` and `just fetch`. The flake pins the command versions through `flake.lock`. If direnv is unavailable, `nix develop` enters the same environment.
+## Prepare and verify the card
 
-Use a stable whole-disk path from `/dev/disk/by-id/`, without a `-partN` suffix. For the card attached during preparation, it was:
-
-```text
-/dev/disk/by-id/usb-Prolific_Technology_Inc._SD_Card_Reader_ABCDEF0123456789AB-0:0
-```
-
-Check `just devices` each time. Device names such as `/dev/sda` can change after reinsertion. The flash script resolves and checks the requested path twice, rejects partitions, non-removable and non-USB disks, checks image fit, displays identity and mounts, and asks you to type `ERASE /dev/sdX` for the resolved disk. It unmounts target partitions before writing and compares all 125,829,120 written bytes with the image.
+Run `direnv allow` or enter the pinned environment with `nix develop`. List available models and connected disks.
 
 ```sh
-sudo just flash /dev/disk/by-id/usb-Prolific_Technology_Inc._SD_Card_Reader_ABCDEF0123456789AB-0:0
-sudo just verify /dev/disk/by-id/usb-Prolific_Technology_Inc._SD_Card_Reader_ABCDEF0123456789AB-0:0
+just models
+just devices
 ```
 
-The verification command is read-only. After flashing, expect a 120 MiB MBR image at the front of the 14.8 GiB card, with one approximately 119 MiB FAT32 partition and the rest unallocated. Eject cleanly before inserting it into a camera. Flash again before camera two; never reuse the first camera's altered card contents.
-
-## Camera first boot and factory backups
-
-With the camera powered off and its hardware variant confirmed, insert the card and power on. The [installer instructions](https://github.com/wltechblog/thingino-installers/blob/d3017aff4989a6b63cef6d680993b08b42261675/wyze-cam-3/README.md) say to allow about 3–4 minutes for the camera's wireless provisioning network. After joining that network, open the camera's web interface, complete provisioning, and then perform a full Thingino firmware update through **Tools → Flash Operations**. That camera step is outside this card-preparation phase.
-
-After each camera's installer run, remove the card and locate `WYZE_BACKUP_xxxxx/combined_backup.bin` on its mounted partition. Give each physical camera a distinct ID and copy its backup into its own ignored directory:
+Identify the removable USB reader and set `DISK` to its whole-disk `/dev/disk/by-id/` path. A whole-disk path has no `-partN` suffix. Check the capacity and device identity each time you insert a card. Use a card at least as large as the selected image.
 
 ```sh
-just backup camera-1 /run/media/$USER/INSTALLER/WYZE_BACKUP_xxxxx/combined_backup.bin
-sha256sum --check backups/camera-1/combined_backup.bin.sha256
+MODEL=wyze-cam-pan-v2
+DISK=/dev/disk/by-id/usb-YOUR_READER_ID
+just fetch "$MODEL"
+sudo just flash "$MODEL" "$DISK"
+sudo just verify "$MODEL" "$DISK"
 ```
 
-Replace the example mount path with the actual path from `lsblk -f`. The backup command refuses to overwrite an existing backup and records its SHA-256. Keep an additional copy outside this repository. Factory backups are unique to each camera; do not swap them.
+Set `MODEL=wyze-cam-v3` for a compatible Wyze Cam v3. `just fetch` validates the ZIP hash, CRC, archive member, image size, and image hash before publishing to `downloads/<model>/<commit>/`. Fetch once with the model argument to populate that cache even if a previous checkout already has installer files directly in `downloads/`.
+
+The flash command displays the model, disk, and mounts before asking you to type `ERASE /dev/sdX` for the resolved disk. It rechecks identity before unmounting, then opens the disk exclusively and confirms its identity on the open device. It uses that same handle to write and compare every installer byte. Flashing requires Python 3 and a kernel that exposes the Linux block-device sequence number (available upstream since Linux 5.15). `just verify` independently performs a read-only comparison. Eject the verified card before first boot. Archive the factory backup and reimage the card before each additional camera, including cameras of the same model.
+
+## First boot and factory backup
+
+1. Power off the stock camera, insert the installer card, and power it on. Allow about 3–4 minutes for the provisioning Wi-Fi network to appear. [Pinned v3 installer guide](https://github.com/wltechblog/thingino-installers/blob/d3017aff4989a6b63cef6d680993b08b42261675/wyze-cam-3/README.md) · [Pinned Pan v2 installer guide](https://github.com/wltechblog/thingino-installers/blob/2a48818d6304c4bae4e14b59119333ec802813d5/wyze-cam-pan-v2/README.md)
+2. Join the provisioning network. In the Thingino web UI, give the camera a distinct hostname, configure the existing camera Wi-Fi, and set its credentials. Find its lease on the camera network and confirm that its web UI is reachable. Set a unique streaming password before adding the camera to a client. [Thingino first-boot and credential guide](https://github.com/WLTB-Gino/thingino-users-manual/blob/main/manual.md#provisioning)
+3. Power the camera down and mount the installer card on the computer. Use `lsblk -f` to find the mount point and locate `WYZE_BACKUP_*/combined_backup.bin`. Copy the file with a distinct ID for each physical camera. The following example uses `pan-v2-1`.
+
+   ```sh
+   just backup pan-v2-1 "/run/media/$USER/INSTALLER/WYZE_BACKUP_xxxxx/combined_backup.bin"
+   (cd backups/pan-v2-1 && sha256sum --check combined_backup.bin.sha256)
+   ```
+
+4. Keep a second copy of the backup and checksum outside this repository before updating the camera or reimaging the card. Each backup belongs to the physical camera that generated it. If the backup is missing, preserve the card and its logs until you have diagnosed the first boot.
+
+## Update firmware and verify operation
+
+Boot Thingino with the installer card removed. Test the bundled build first and note its version. Use **Tools → Flash Operations** for a full firmware update. For a v3, select the firmware build that matches its exact hardware profile. [Thingino hardware profiles](https://github.com/themactep/thingino-firmware/blob/master/docs/hardware/supported-hardware.md#wyze)
+
+For a Pan v2 running an older build, `firmware-2026-11-05` is the pinned build for retesting the video regression. Download the exact Pan v2 firmware and run this check in the download directory before uploading it in **Flash Operations**. Proceed only if the checksum reports `OK`. [Pinned Pan v2 firmware](https://github.com/themactep/thingino-firmware/releases/download/firmware-2026-11-05/thingino-wyze_campan2_t31x_gc2053_atbm6031.bin) · [Upstream retest recommendation](https://github.com/themactep/thingino-firmware/issues/1784)
+
+```sh
+printf '%s  %s\n' \
+  e9b48fbbde39a2b7577f49d75fae5a844e26680be3e60c505bfc6976c557c859 \
+  thingino-wyze_campan2_t31x_gc2053_atbm6031.bin | sha256sum --check
+```
+
+After reboot, verify the web UI and both RTSP streams (`/ch0` and `/ch1`) in the intended client. For the Pan v2, check that ONVIF moves both pan and tilt in the expected directions. Record the firmware build that passes. If the Pan v2 boots but video is blank after updating, capture the build, stream behavior, and diagnostics before recovery. [Pan v2 video regression report](https://github.com/themactep/thingino-firmware/issues/1784)
+
+## Restore factory firmware
+
+For either model, verify that unit’s archived `combined_backup.bin` against its checksum. Copy it to the root of a clean FAT32 card as `autoupdate-full.bin`. Use that as the only file on the card. Insert it with the camera powered off, then power on and allow a few minutes for restoration. Press **Setup** and listen for the Wyze “Ready to connect” prompt. [v3 recovery](https://github.com/wltechblog/thingino-installers/blob/d3017aff4989a6b63cef6d680993b08b42261675/wyze-cam-3/README.md#reversal-steps) · [Pan v2 recovery](https://github.com/wltechblog/thingino-installers/blob/2a48818d6304c4bae4e14b59119333ec802813d5/wyze-cam-pan-v2/README.md#reversal-steps)
 
 ## Diagnostics
 
-Before camera insertion, check the card and recent kernel messages:
-
-```sh
-just devices
-sudo fdisk -l /dev/disk/by-id/usb-Prolific_Technology_Inc._SD_Card_Reader_ABCDEF0123456789AB-0:0
-sudo just verify /dev/disk/by-id/usb-Prolific_Technology_Inc._SD_Card_Reader_ABCDEF0123456789AB-0:0
-journalctl -k -n 80 --no-pager
-```
-
-After a camera run, inspect the card's `WYZE_BACKUP_xxxxx` directory and installer log files on the mounted card. Use `lsblk -f` to find the current mount path, then set `CARD_MOUNT` to that path and run:
-
-```sh
-find "$CARD_MOUNT" -maxdepth 3 -type f -printf '%p (%s bytes)\n'
-find "$CARD_MOUNT" -maxdepth 3 -type f -iname '*log*' -print
-```
-
-To save diagnostic output locally without tracking it, use `mkdir -p logs` and redirect command output there; `logs/` is Git-ignored. If the card is absent or unreadable, inspect `journalctl -k -n 80 --no-pager` for reader and filesystem errors. If the camera boots stock and repeatedly says “Ready to connect,” revisit the hardware identification: Thingino notes that v4 hardware can sit on a v3-labeled base.
-
-For initial network checks after camera insertion, look for the camera's provisioning SSID after 3–4 minutes (`nmcli device wifi rescan; nmcli device wifi list`), confirm the client receives an address (`ip address`), then test the web interface with `curl -I http://CAMERA_IP/` once provisioned. Check the router's DHCP leases if the camera is not at the expected address. Avoid assuming an IP before it is provisioned.
+- If the reader or card is missing, check `just devices` and `journalctl -k -n 80 --no-pager` for reader or filesystem errors. Before first camera boot, inspect the partition layout with `sudo fdisk -l "$DISK"` and recheck the card with `sudo just verify "$MODEL" "$DISK"`.
+- If the provisioning network is missing, rescan for it and check the router’s DHCP leases in case the camera already joined. If the camera boots stock and says “Ready to connect,” recheck the camera identification. Mount the card and inspect the `WYZE_BACKUP_*` directory and installer logs before retrying. The ignored `logs/` directory can hold local diagnostic copies.
 
 ## License
 
-The scripts and documentation in this repository are available under the [MIT License](LICENSE). The downloaded Thingino installer remains subject to its upstream license.
+The scripts and documentation are available under the [MIT License](LICENSE). The downloaded installers are subject to their upstream license.

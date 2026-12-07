@@ -5,3 +5,6 @@ backups/
 *.log
 *.img
 *.zip
+combined_backup.bin
+combined_backup.bin.sha256
+autoupdate-full.bin

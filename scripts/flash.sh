@@ -3,18 +3,26 @@ set -euo pipefail
 # shellcheck source=scripts/common.sh
 source "$(dirname "$0")/common.sh"
 
-[[ $# == 1 ]] || die 'Usage: just flash /dev/disk/by-id/usb-…'
+[[ $# == 2 ]] || die 'Usage: just flash MODEL /dev/disk/by-id/usb-…'
+load_model "$1"
 check_image
-requested=$1
+requested=$2
 disk=$(check_disk "$requested")
-(( EUID == 0 )) || die 'Run this command as root: sudo just flash /dev/disk/by-id/usb-…'
-identity=$(disk_identity "$disk")
-printf 'Installer: %s (%s bytes)\nTarget: %s\n' "$IMAGE" "$IMAGE_BYTES" "$disk"
+(( EUID == 0 )) || die "Run this command as root: sudo just flash $MODEL /dev/disk/by-id/usb-…"
+command -v python3 >/dev/null || die 'Python 3 is required to flash the card.'
+identity=$(disk_identity "$disk") || die 'Cannot read disk identity.'
+read -r device_number _ <<< "$identity"
+disk_sequence=${identity##*$'\n'}
+[[ "$disk_sequence" =~ ^[0-9]+$ ]] || die 'Cannot read Linux disk sequence; refusing to flash.'
+printf 'Camera: %s (%s)\nInstaller: %s (%s bytes)\nTarget: %s\n' \
+  "$MODEL_HARDWARE" "$MODEL" "$IMAGE" "$IMAGE_BYTES" "$disk"
 show_disk "$disk"
 printf 'Disk identity: %s\n' "$identity"
 printf 'Type ERASE %s to erase this entire disk: ' "$disk"
-IFS= read -r confirmation
-[[ "$confirmation" == "ERASE $disk" ]] || die 'Erase confirmation did not match.'
+if ! IFS= read -r confirmation || [[ "$confirmation" != "ERASE $disk" ]]; then
+  die 'Erase confirmation did not match.'
+fi
+check_same_disk "$requested" "$disk" "$identity"
 
 # Unmount all target partitions, including any mounted below nested paths.
 while IFS= read -r part; do
@@ -25,17 +33,12 @@ while IFS= read -r part; do
   done < <(findmnt -nro TARGET -S "$part" || true)
 done < <(lsblk -nrpo NAME,TYPE -- "$disk" | awk '$2 == "part" { print $1 }')
 
-# Resolve and validate again immediately before the write.
-fresh=$(check_disk "$requested")
-[[ "$fresh" == "$disk" && "$(disk_identity "$fresh")" == "$identity" ]] || die 'Disk identity changed; start again.'
-if lsblk -nro MOUNTPOINTS -- "$fresh" | grep -q '[^[:space:]]'; then
+# Refuse the write if the disk changed or a filesystem is still mounted.
+check_same_disk "$requested" "$disk" "$identity"
+mountpoints=$(lsblk -nro MOUNTPOINTS -- "$disk") || die 'Cannot inspect disk mounts.'
+if grep -q '[^[:space:]]' <<< "$mountpoints"; then
   die 'Target still has mounted filesystems.'
 fi
-printf 'Writing %s to %s…\n' "$IMAGE" "$fresh"
-dd if="$IMAGE" of="$fresh" bs=4M iflag=fullblock conv=fsync status=progress
-sync
-printf 'Comparing written bytes…\n'
-cmp -n "$IMAGE_BYTES" "$IMAGE" "$fresh" || die 'Read-back comparison failed.'
-blockdev --rereadpt "$fresh" || true
-show_disk "$fresh"
-printf 'Verified %s installer bytes on %s.\n' "$IMAGE_BYTES" "$fresh"
+python3 "$PROJECT_DIR/scripts/write_image.py" "$disk" "$device_number" "$disk_sequence" "$IMAGE" "$IMAGE_BYTES"
+show_disk "$disk"
+printf 'Verified %s %s installer bytes on %s.\n' "$IMAGE_BYTES" "$MODEL" "$disk"
